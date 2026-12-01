@@ -9,10 +9,17 @@ Computes every number in the results table from the five CSV files, for the full
 
 A point is positive when its candidate is one of the line's responders in ground_truth.csv (each file's actual
 column is checked against this), and predicted positive when its score is at least CUTOFF. AUC is exact: the
-chance a random positive point outscores a random negative one, with ties counting half.
+chance a random positive point outscores a random negative one, with ties counting half. A metric with a zero
+denominator (precision with nothing predicted positive, say) is nan.
 
 The human evaluation subset is every line the human scored (stig_'s own lines are left blank) where stig_ is a
 candidate. Every approach is scored on exactly those points, with the same labels.
+
+Under each metric is its CONFIDENCE interval, from a percentile bootstrap over lines: each resample draws as many
+lines as there are, with replacement, and takes all of each drawn line's points, since points of the same line share
+its context and responders and so aren't independent. Every approach is scored on the same resamples (SEED fixes
+them), and resamples where a metric is nan (AUC with no positives drawn, say) are left out of its interval. The
+subset's intervals rest on 28 points with 3 positives, so they're wide and only a rough guide.
 
 Usage: python eval.py [--points]
     --points  also lists every subset point, with each approach's score
@@ -38,6 +45,10 @@ APPROACH_CSVS    = {
 CUTOFF    = 0.5  # machine_learning.ROUTING_CUTOFF, the same for every approach
 HUMAN_LOG = "2005-07-06_14"
 TARGET    = "stig_"
+
+RESAMPLES  = 2000  # bootstrap resamples behind each interval
+CONFIDENCE = 0.95
+SEED       = 0     # same resamples every run, and for every approach
 
 Key = tuple[str, int, str]  # (log, line, candidate)
 
@@ -99,68 +110,102 @@ def load_human(path: Path = HUMAN_CSV, ground_truth: dict[tuple[str, int], dict[
     return scores
 
 
-def auc_score(y: np.ndarray, t: np.ndarray) -> float:
+def ratio(numerator: float, denominator: float) -> float:
+    return float(numerator / denominator) if denominator > 0 else float("nan")
+
+
+def auc_score(ties: np.ndarray, t: np.ndarray, w: np.ndarray) -> float:
     """
-    Exact ROC AUC from ranks (the Mann-Whitney U statistic). Tied scores share their average rank
+    Exact ROC AUC (the Mann-Whitney U statistic), counting each point w times. ties numbers each point's group of
+    equal scores, lowest first, so a positive beats every negative in a lower group and half of those in its own
     """
-    positives = int(t.sum())
-    negatives = len(t) - positives
+    positives = np.bincount(ties, weights=w *  t)
+    negatives = np.bincount(ties, weights=w * ~t)
+    below     = np.cumsum(negatives) - negatives
 
-    if positives == 0 or negatives == 0:
-        return float("nan")
-
-    order = np.argsort(y, kind="mergesort")
-    _, first, counts = np.unique(y[order], return_index=True, return_counts=True)
-
-    ranks = np.empty(len(y))
-    ranks[order] = np.repeat(first + (counts + 1) / 2, counts)  # 1-based average rank of each tie group
-
-    return float((ranks[t].sum() - positives * (positives + 1) / 2) / (positives * negatives))
+    return ratio(np.sum(positives * (below + negatives / 2)), positives.sum() * negatives.sum())
 
 
-def compute_metrics(y: np.ndarray, t: np.ndarray) -> dict[str, float | int]:
+def compute_metrics(y: np.ndarray, t: np.ndarray, w: np.ndarray | None = None,
+                    ties: np.ndarray | None = None) -> dict[str, float | int]:
     """
-    Scores y against boolean labels t, at CUTOFF
+    Scores y against boolean labels t, at CUTOFF. w counts each point (how often a bootstrap resample drew it; once
+    each by default), and ties is np.unique(y, return_inverse=True)[1], which resamples pass in to save recomputing it
     """
+    w    = np.ones(len(y), dtype=int) if w is None else w
+    ties = np.unique(y, return_inverse=True)[1] if ties is None else ties
+
     predicted = y >= CUTOFF
 
-    tp = int(np.sum( predicted &  t))
-    fp = int(np.sum( predicted & ~t))
-    fn = int(np.sum(~predicted &  t))
-
-    precision = tp / (tp + fp) if tp + fp > 0 else 0.0
-    recall    = tp / (tp + fn) if tp + fn > 0 else 0.0
-    f1        = 2 * precision * recall / (precision + recall) if precision + recall > 0 else 0.0
+    tp = int(w @ ( predicted &  t))
+    fp = int(w @ ( predicted & ~t))
+    fn = int(w @ (~predicted &  t))
 
     return {
-        "points"    : len(t),
-        "positives" : int(t.sum()),
+        "points"    : int(w.sum()),
+        "positives" : int(w @ t),
         "tp"        : tp,
         "fp"        : fp,
         "fn"        : fn,
-        "accuracy"  : float(np.mean(predicted == t)),
-        "precision" : precision,
-        "recall"    : recall,
-        "f1"        : f1,
-        "auc"       : auc_score(y, t),
+        "accuracy"  : ratio(w @ (predicted == t), w.sum()),
+        "precision" : ratio(tp, tp + fp),
+        "recall"    : ratio(tp, tp + fn),
+        "f1"        : ratio(2 * tp, 2 * tp + fp + fn),
+        "auc"       : auc_score(ties, t, w),
     }
 
 
-def score(approach: dict[Key, float], keys: list[Key], ground_truth) -> dict[str, float | int]:
+Intervals = dict[str, tuple[float, float]]
+
+
+def score(approach: dict[Key, float], keys: list[Key], ground_truth) -> tuple[dict[str, float | int], Intervals]:
+    """
+    The approach's metrics on keys, and a CONFIDENCE interval for each fractional one, bootstrapped over lines.
+    The resamples depend only on keys and SEED, so every approach scored on the same keys gets the same ones
+    """
     y = np.array([approach[key] for key in keys], dtype="float64")
     t = np.array([label(ground_truth, key) for key in keys], dtype=bool)
-    return compute_metrics(y, t)
+
+    line_numbers = {line: i for i, line in enumerate(dict.fromkeys(key[:2] for key in keys))}
+    lines        = np.array([line_numbers[key[:2]] for key in keys])  # which line each point belongs to
+    ties         = np.unique(y, return_inverse=True)[1]
+
+    metrics = compute_metrics(y, t, ties=ties)
+
+    rng       = np.random.default_rng(SEED)
+    n         = len(line_numbers)
+    resampled = [
+        compute_metrics(y, t, np.bincount(rng.integers(n, size=n), minlength=n)[lines], ties)
+        for _ in range(RESAMPLES)
+    ]
+
+    tail      = (1 - CONFIDENCE) / 2 * 100
+    intervals = {
+        name: tuple(float(bound) for bound in np.nanpercentile([r[name] for r in resampled], [tail, 100 - tail]))
+        for name, value in metrics.items() if isinstance(value, float)
+    }
+
+    return metrics, intervals
 
 
-def print_table(title: str, rows: dict[str, dict[str, float | int]]) -> None:
+def print_table(title: str, rows: dict[str, tuple[dict[str, float | int], Intervals]]) -> None:
+    """
+    One line of metrics per approach, with each fractional metric's interval on the line under it
+    """
     print(f"=== {title} ===")
-    columns = list(next(iter(rows.values())))
+    first  = next(iter(rows.values()))[0]
+    widths = {column: 15 if isinstance(value, float) else 10 for column, value in first.items()}
 
-    print(f"{'approach':<10}" + "".join(f"{column:>11}" for column in columns))
-    for name, metrics in rows.items():
+    print(f"{'approach':<10}" + "".join(f"{column:>{width}}" for column, width in widths.items()))
+    for name, (metrics, intervals) in rows.items():
         print(f"{name:<10}" + "".join(
-            f"{value:>11.4f}" if isinstance(value, float) else f"{value:>11}" for value in metrics.values()
+            f"{metrics[column]:>{width}.4f}" if column in intervals else f"{metrics[column]:>{width}}"
+            for column, width in widths.items()
         ))
+        print((" " * 10 + "".join(
+            f"{f'{intervals[column][0]:.4f}-{intervals[column][1]:.4f}':>{width}}" if column in intervals else " " * width
+            for column, width in widths.items()
+        )).rstrip())
     print()
 
 
@@ -196,7 +241,7 @@ if __name__ == "__main__":
     human       = load_human(HUMAN_CSV, ground_truth)
     subset_keys = sorted(key for key in human if key in approaches[next(iter(approaches))])
 
-    print(f"(cutoff {CUTOFF})\n")
+    print(f"(cutoff {CUTOFF}; under each metric, its {CONFIDENCE:.0%} interval from {RESAMPLES} bootstrap resamples of lines)\n")
 
     print_table(
         f"Full test set ({len(ground_truth)} lines of {len({log for log, _ in ground_truth})} logs)",
