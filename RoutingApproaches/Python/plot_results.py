@@ -9,26 +9,12 @@ import sys
 
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib import font_manager
 
 import eval as ev
+from style import BLUE, GRID, RED, TEXT, TEXT_2
 
-METRICS    = {"f1": ("F1", "#C4362A"), "auc": ("AUC", "#2B4FA0")}
-NAMES      = {"symbolic": "Symbolic", "ml": "ML", "llm": "LLM", "human": "Human"}
-TEXT       = "#1A2233"  # titles, error bars
-TEXT_2     = "#55607A"  # captions, axis labels, tick labels, values
-BACKGROUND = "#F4F6FA"
-GRID       = "#C9D0DC"
-
-# Open Sans Medium (weight 500), bundled so the chart looks the same on any machine
-FONT = ev.FOLDER / "fonts" / "OpenSans-Medium.ttf"
-font_manager.fontManager.addfont(FONT)
-plt.rcParams.update({
-    "font.family"     : font_manager.FontProperties(fname=FONT).get_name(),
-    "font.weight"     : "medium",
-    "figure.facecolor": BACKGROUND,
-    "axes.facecolor"  : BACKGROUND,
-})
+METRICS = {"f1": ("F1", RED), "auc": ("AUC", BLUE)}
+NAMES   = {"symbolic": "Symbolic", "ml": "ML", "llm": "LLM", "human": "Human"}
 
 
 def results() -> tuple[dict, dict]:
@@ -60,13 +46,13 @@ def panel(ax, title: str, rows: dict) -> None:
         ax.errorbar(x + offset, values, yerr=[values - low, high - values], fmt="none",
                     ecolor=TEXT, elinewidth=1.2, capsize=4, capthick=1.2, zorder=3)
         for xi, v, h in zip(x + offset, values, high):
-            ax.text(xi, max(v, h) + 0.015, f"{v:.2f}", ha="center", va="bottom", fontsize=7.5, color=TEXT_2)
+            ax.text(xi, max(v, h) + 0.015, f"{v:.2f}", ha="center", va="bottom", fontsize=9, color=TEXT_2)
 
-    ax.set_title(title, fontsize=10, color=TEXT, loc="left", pad=10)
+    ax.set_title(title, fontsize=11.5, color=TEXT, loc="left", pad=10)
     ax.set_xticks(x, [NAMES.get(n, n) for n in names])
     ax.set_ylim(0, 1.08)
     ax.set_yticks(np.arange(0, 1.01, 0.2))
-    ax.tick_params(colors=TEXT_2, length=0)
+    ax.tick_params(colors=TEXT_2, length=0, labelsize=11.5)
     ax.grid(axis="y", color=GRID, linewidth=0.8, zorder=0)
     for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
@@ -77,16 +63,16 @@ if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else ev.FOLDER / "results.png"
     full, subset = results()
 
-    fig, (left, right) = plt.subplots(1, 2, figsize=(8.5, 4.4), sharey=True,
+    fig, (left, right) = plt.subplots(1, 2, figsize=(8.5, 3.3), sharey=True,
                                       gridspec_kw={"width_ratios": [len(full), len(subset)]})
     n_subset = next(iter(subset.values()))[0]
     panel(left,  f"Full test set ({next(iter(full.values()))[0]['points']:,} points)", full)
     panel(right, f"Human evaluation subset ({n_subset['points']} points, {n_subset['positives']} positive)", subset)
-    left.set_ylabel("Score", color=TEXT_2)
+    left.set_ylabel("Score", color=TEXT_2, fontsize=11.5)
 
-    fig.legend(*left.get_legend_handles_labels(), loc="upper right", ncol=2, frameon=False, fontsize=9, labelcolor=TEXT)
+    fig.legend(*left.get_legend_handles_labels(), loc="upper right", ncol=2, frameon=False, fontsize=10.5, labelcolor=TEXT)
     fig.text(0.01, 0.01, f"Error bars: {ev.CONFIDENCE:.0%} bootstrap intervals over lines ({ev.RESAMPLES} resamples). "
-                         f"Cutoff {ev.CUTOFF}.", fontsize=7.5, color=TEXT_2)
+                         f"Cutoff {ev.CUTOFF}.", fontsize=9, color=TEXT_2)
     fig.tight_layout(rect=(0, 0.03, 1, 0.95), w_pad=3)
 
     # divider halfway between the two panels, from the x-axis up through the titles
