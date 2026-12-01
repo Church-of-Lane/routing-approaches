@@ -22,6 +22,7 @@ than the speaker) replies to the latest message. Data is the irc-disentanglement
 
 - `machine_learning.py`: the ML model's features, architecture and data formatting
 - `symbolic.py`: the symbolic approach
+- `approaches.py`: the three approaches behind one `load(approach)` interface, for the Lane node (`../Program.cs`)
 - `util.py`: loading the dataset into points
 - `feature_sweep.py`, `layer_sweep.py`: hyperparameter sweeps, written up in `models/models.md` with every model trained
 - `evaluate_machine_learning.py`, `evaluate_symbolic.py`: metrics on the dev split

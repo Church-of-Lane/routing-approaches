@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using Python.Runtime;
 using RoutingApproaches;
 using Lane.Core.Messages;
@@ -6,97 +6,149 @@ using Lane.Core.Models;
 
 const string laneUrl = "ws://204.168.211.4:5070";
 
-// The name the model scores messages against, i.e. Lane's display name in the transcript.
-string botName = Environment.GetEnvironmentVariable("ROUTING_BOT_NAME") ?? "Lane";
+// The name the approaches score messages against, i.e. Lane's display name in the transcript.
+string botName = IrcName(Environment.GetEnvironmentVariable("ROUTING_BOT_NAME") ?? "Lane");
 
 // Run from the project directory (as `dotnet run` does), so the Python folder sits beside us.
 string pythonDir   = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTING_PYTHON_DIR") ?? "Python");
-string weightsPath = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTING_WEIGHTS")   ?? Path.Combine(pythonDir, "routing.weights.h5"));
-string tokensPath  = Path.GetFullPath(Environment.GetEnvironmentVariable("ROUTING_TOKEN_MAP") ?? Path.Combine(pythonDir, "token_map.json"));
+// Only for the ML approach. Defaults to the weights ml_train.py writes (weights/ml.weights.h5).
+string? weightsPath = Environment.GetEnvironmentVariable("ROUTING_WEIGHTS") is { Length: > 0 } weights ? Path.GetFullPath(weights) : null;
 string venvDir     = Path.Combine(pythonDir, ".venv");
+
+// The approach to start with: `dotnet run -- llm`, or ROUTING_APPROACH=llm. Type another one's name while running to switch.
+string approach = (args.FirstOrDefault() ?? Environment.GetEnvironmentVariable("ROUTING_APPROACH") ?? "ml").Trim().ToLowerInvariant();
 
 ConfigurePythonRuntime(venvDir);
 PythonEngine.Initialize();
 
-PyObject model;
-PyObject messageType;
-int      history;
-int      featureHistory;
+PyObject       loadApproach;
+HashSet<string> approachNames;
+
+// Each approach is loaded the first time it's used, then kept. Only touched while holding the GIL,
+// which is what keeps it (and `approach`) consistent between requests and switches.
+Dictionary<string, PyObject> scorers = [];
 
 using (Py.GIL())
 {
     dynamic sys = Py.Import("sys");
 
-    // The venv's packages (keras, numpy, ...) have to win over anything installed globally,
-    // and machine_learning.py imports its siblings (util, symbolic) as top level modules.
+    // The venv's packages (keras, numpy, ollama, ...) have to win over anything installed globally,
+    // and the Python files import their siblings (util, symbolic, ...) as top level modules.
     foreach (string sitePackages in Directory.GetDirectories(Path.Combine(venvDir, "lib"), "site-packages", SearchOption.AllDirectories))
         sys.path.insert(0, sitePackages);
 
     sys.path.insert(0, pythonDir);
 
-    PyObject machineLearning = Py.Import("machine_learning");
+    PyObject approaches = Py.Import("approaches");
 
-    messageType    = Py.Import("util").GetAttr("Message");
-    history        = machineLearning.GetAttr("HISTORY")        .As<int>();
-    featureHistory = machineLearning.GetAttr("FEATURE_HISTORY").As<int>();
+    loadApproach  = approaches.GetAttr("load");
+    approachNames = [.. approaches.GetAttr("APPROACHES").As<string[]>()];
 
-    Console.WriteLine($"Loading model from {weightsPath}");
-    model = machineLearning.GetAttr("MachineLearning").Invoke(
-        false.ToPython(), weightsPath.ToPython(), tokensPath.ToPython()
-    );
+    // Load the first approach up front, so a broken setup fails before connecting.
+    if (approachNames.Contains(approach))
+        Scorer(approach);
 }
 
 // Initialize leaves the GIL held by this thread; release it so requests on other threads can take it.
+// (Also before any early return: exiting while this thread holds the GIL hangs.)
 PythonEngine.BeginAllowThreads();
+
+if (!approachNames.Contains(approach))
+{
+    Console.Error.WriteLine($"Unknown approach '{approach}', expected one of: {string.Join(", ", approachNames)}");
+    return 1;
+}
+
+Console.WriteLine($"Routing with {approach}. Type {string.Join(", ", approachNames)} to switch.");
+
+_ = Task.Run(ReadSwitches);
 
 Task<float> Inference(ModelRequest request, CancellationToken cancellationToken) => Task.Run(() =>
 {
-    List<(string? Author, string Text)> chat = [.. ParseTranscript(request.System), .. Incoming(request.Messages)];
+    List<string> lines = [.. ParseTranscript(request.System), .. Incoming(request.Messages)];
 
-    if (chat.Count == 0 || chat[^1].Author == botName)
+    // Lane never routes to itself, and the approaches expect the last line to have a speaker.
+    Match speaker = lines.Count > 0 ? Regex.Match(lines[^1], @"^\[\d{2}:\d{2}\] <([^<>\s]+)>") : Match.Empty;
+    if (!speaker.Success || speaker.Groups[1].Value == botName)
         return 0f;
-
-    // Only the last FEATURE_HISTORY messages are ever looked at.
-    if (chat.Count > featureHistory)
-        chat = chat[^featureHistory..];
-
-    // The model needs at least HISTORY messages. Early in a conversation, pad the front with
-    // blank, authorless messages, which read as "nothing happened here."
-    while (chat.Count < history)
-        chat.Insert(0, (null, ""));
 
     cancellationToken.ThrowIfCancellationRequested();
 
     using (Py.GIL())
     {
-        using PyList messages = new();
+        using PyList chat = new();
 
-        foreach ((string? author, string text) in chat)
+        foreach (string line in lines)
         {
-            using PyObject message = messageType.Invoke(
-                author is null ? PyObject.None : author.ToPython(),
-                new PyList(),
-                text.ToPython(),
-                false.ToPython()
-            );
-
-            messages.Append(message);
+            using PyString pyLine = new(line);
+            chat.Append(pyLine);
         }
 
-        using PyObject score = model.InvokeMethod("inference", messages, botName.ToPython());
+        using PyObject score = Scorer(approach).Invoke(chat, botName.ToPython());
 
         return Math.Clamp(score.As<float>(), 0f, 1f);
     }
 }, cancellationToken);
 
 await Node.Connect(Inference, laneUrl);
+return 0;
 
 // No PythonEngine.Shutdown() here: after the await we are on a thread pool thread rather than
 // the one that initialized Python, and shutting down from there deadlocks. Exiting is enough.
 
+// The scorer for an approach, loading it if this is its first use. Call with the GIL held.
+PyObject Scorer(string name)
+{
+    if (!scorers.TryGetValue(name, out PyObject? scorer))
+    {
+        scorer = name == "ml" && weightsPath is not null
+            ? loadApproach.Invoke(name.ToPython(), weightsPath.ToPython())
+            : loadApproach.Invoke(name.ToPython());
+
+        scorers[name] = scorer;
+    }
+
+    return scorer;
+}
+
+// Switches approach whenever one's name is typed into the console. Requests wait while a new one loads.
+void ReadSwitches()
+{
+    while (Console.ReadLine() is { } input)
+    {
+        string name = input.Trim().ToLowerInvariant();
+        if (name.Length == 0) continue;
+
+        if (!approachNames.Contains(name))
+        {
+            Console.WriteLine($"Unknown approach '{name}', expected one of: {string.Join(", ", approachNames)} (currently {approach})");
+            continue;
+        }
+
+        using (Py.GIL())
+        {
+            try
+            {
+                Scorer(name);
+                approach = name;
+                Console.WriteLine($"Routing with {approach}");
+            }
+            catch (PythonException e)
+            {
+                Console.WriteLine($"Couldn't load {name}, still routing with {approach}: {e.Message}");
+            }
+        }
+    }
+}
+
+// The approaches read IRC lines ("[HH:MM] <user> message"), where a nick has no whitespace or angle brackets.
+static string IrcName(string name) => Regex.Replace(name.Trim(), @"[\s<>]+", "_");
+
+static string IrcLine(string time, string author, string text) => $"[{time}] <{IrcName(author)}> {text}";
+
 // Lane puts the conversation so far into the system prompt, as lines of
 // "[yyyy/MM/dd HH:mm:ss] Name: text" separated by blank lines, inside <transcript> tags.
-static IEnumerable<(string? Author, string Text)> ParseTranscript(IEnumerable<PromptBlock> system)
+static IEnumerable<string> ParseTranscript(IEnumerable<PromptBlock> system)
 {
     foreach (PromptBlock block in system)
     {
@@ -105,7 +157,7 @@ static IEnumerable<(string? Author, string Text)> ParseTranscript(IEnumerable<Pr
 
         MatchCollection entries = Regex.Matches(
             transcript.Groups[1].Value,
-            @"^\[\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}[^\]]*\] (?<author>.+?): (?<text>.*?)(?=^\[\d{4}/\d{2}/\d{2} |\z)",
+            @"^\[\d{4}/\d{2}/\d{2} (?<time>\d{2}:\d{2}):\d{2}[^\]]*\] (?<author>.+?): (?<text>.*?)(?=^\[\d{4}/\d{2}/\d{2} |\z)",
             RegexOptions.Singleline | RegexOptions.Multiline
         );
 
@@ -118,19 +170,21 @@ static IEnumerable<(string? Author, string Text)> ParseTranscript(IEnumerable<Pr
 
             string text = entry.Groups["text"].Value.Trim().ReplaceLineEndings(" ");
             if (text.Length > 0)
-                yield return (author, text);
+                yield return IrcLine(entry.Groups["time"].Value, author, text);
         }
     }
 }
 
 // The messages that just arrived, and that are being routed (the last one especially.)
-static IEnumerable<(string? Author, string Text)> Incoming(IEnumerable<LaneMessage> messages)
+static IEnumerable<string> Incoming(IEnumerable<LaneMessage> messages)
 {
+    string now = DateTime.Now.ToString("HH:mm");
+
     foreach (LaneMessage message in messages)
     {
         string text = message.TextContent.Trim().ReplaceLineEndings(" ");
         if (text.Length > 0)
-            yield return (message.Author.DisplayName, text);
+            yield return IrcLine(now, message.Author.DisplayName, text);
     }
 }
 
@@ -151,5 +205,11 @@ static void ConfigurePythonRuntime(string venvDir)
     string[] version = config["version_info"].Split('.');
     string   home    = config["home"]; // the interpreter's bin directory
 
-    Runtime.PythonDLL = Path.Combine(home, "..", "lib", $"libpython{version[0]}.{version[1]}.dylib");
+    string   prefix  = Path.GetFullPath(Path.Combine(home, ".."));
+
+    Runtime.PythonDLL = Path.Combine(prefix, "lib", $"libpython{version[0]}.{version[1]}.dylib");
+
+    // uv's standalone builds are compiled with a "/install" prefix, so an embedded interpreter
+    // can't find its standard library (no module named 'encodings') unless told where it lives.
+    PythonEngine.PythonHome = prefix;
 }
