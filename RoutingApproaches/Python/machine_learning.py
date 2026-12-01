@@ -29,7 +29,7 @@ TOKENS_PER_MESSAGE = 32
 TEXT_VECTOR_SIZE   = 8
 ROUTING_CUTOFF     = 0.5
 VALIDATION_SPLIT   = "dev"
-USE_TEXT           = True  # default for new MachineLearning objects. False drops the text branch, leaving a features-only model
+USE_TEXT           = False
 
 SELF_TAG   = "xxself"
 OTHER_TAG  = "xxother"
