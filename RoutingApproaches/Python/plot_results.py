@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import eval as ev
-from style import BLUE, GRID, RED, TEXT, TEXT_2
+from style import BLUE, GRID, RED, TEXT, TEXT_2, save
 
 METRICS = {"f1": ("F1", RED), "auc": ("AUC", BLUE)}
 NAMES   = {"symbolic": "Symbolic", "ml": "ML", "llm": "LLM", "human": "Human"}
@@ -80,5 +80,4 @@ if __name__ == "__main__":
     x    = (l.x1 + r.x0) / 2
     fig.add_artist(plt.Line2D([x, x], [l.y0, 0.93], transform=fig.transFigure, color=TEXT_2, alpha=0.6, linewidth=1.2))
 
-    fig.savefig(out, dpi=200)
-    print(f"Saved {out}")
+    save(fig, out)

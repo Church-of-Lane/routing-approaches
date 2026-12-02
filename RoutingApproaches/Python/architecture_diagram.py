@@ -3,12 +3,10 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
-from matplotlib.font_manager import FontProperties
 from matplotlib.patches import FancyBboxPatch
-from matplotlib.textpath import TextPath
 
 from machine_learning import FEATURE_COUNT, FEATURE_LAYERS, HEAD_LAYERS, HISTORY, TEXT_VECTOR_SIZE, TOKENS_PER_MESSAGE
-from style import BACKGROUND, BLUE as BLUE_INK, FONT, GRID, RED, TEXT, TEXT_2, tint
+from style import BLUE as BLUE_INK, GRID, RED, TEXT, TEXT_2, save, text_width, tint
 
 """
 Draws the routing model architecture (text branch + features branch) for given dense layer sizes.
@@ -23,6 +21,7 @@ Usage: python architecture_diagram.py OUT.png "FEATURE_LAYERS" "HEAD_LAYERS" [ti
 WIDTH, BOX_W, BOX_H, STEP = 1018, 386, 83, 126
 NARROW_WIDTH              = 528
 TITLE_SIZE                = 21
+NAME_SIZE, SHAPE_SIZE     = 17, 15
 H_BOX_W, H_STEP, MARGIN   = 270, 320, 27  # horizontal layout: narrower boxes, 50px gaps
 LEFT_X, RIGHT_X, MID_X    = 240, 779, 509
 
@@ -61,7 +60,7 @@ def draw(path: str, feature_layers: tuple[int, ...], head_layers: tuple[int, ...
         head_y  = merge_y + 27
     else:
         # no concatenate, the features go straight into the head
-        title_w = TextPath((0, 0), title, size=TITLE_SIZE, prop=FontProperties(fname=FONT)).get_extents().width * 100 / 72 if title else 0
+        title_w = text_width(title, TITLE_SIZE)
         width   = max(NARROW_WIDTH, int(title_w) + 40)  # wide enough for the title
         head    = features + head[1:]
         head_y  = top
@@ -84,8 +83,8 @@ def draw(path: str, feature_layers: tuple[int, ...], head_layers: tuple[int, ...
     def box(cx: float, y: float, name: str, shape: str, color: str, w: float = BOX_W) -> None:
         ax.add_patch(FancyBboxPatch((cx - w / 2, y), w, BOX_H, boxstyle="round,pad=0,rounding_size=12",
                                     facecolor=color, edgecolor=EDGE, linewidth=1.8))
-        ax.text(cx, y + 29, name,  ha="center", va="center", fontsize=16, color=TEXT)
-        ax.text(cx, y + 59, shape, ha="center", va="center", fontsize=13, color=SUBTEXT)
+        ax.text(cx, y + 29, name,  ha="center", va="center", fontsize=NAME_SIZE,  color=TEXT)
+        ax.text(cx, y + 59, shape, ha="center", va="center", fontsize=SHAPE_SIZE, color=SUBTEXT)
 
     def arrow(x0: float, y0: float, x1: float, y1: float) -> None:
         ax.annotate("", xy=(x1, y1), xytext=(x0, y0),
@@ -123,7 +122,7 @@ def draw(path: str, feature_layers: tuple[int, ...], head_layers: tuple[int, ...
 
         column(MID_X, head_y, head)
 
-    fig.savefig(path, dpi=100, facecolor=BACKGROUND)
+    save(fig, path)
     plt.close(fig)
 
 
