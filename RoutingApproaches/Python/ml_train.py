@@ -21,7 +21,7 @@ Outputs (in weights/):
     ml.weights.h5               the final weights (the best epoch by val loss), loaded by ml_inference.py
     checkpoints/                a checkpoint every time val loss improves, so a crash doesn't lose the run
     ml_history.json             loss and metrics per epoch
-    ml_training_curve.png       the training curve: train vs validation loss and AUC/F1 per epoch
+    ml_training_curve.png       the training curve: train vs validation loss, F1 and AUC per epoch
 
 Usage: python ml_train.py
 """
@@ -113,35 +113,43 @@ def fit(model: MachineLearning, x_train: dict[str, np.ndarray], t_train: np.ndar
 
 def plot_training_curve(history: dict[str, list[float]], path: Path) -> None:
     """
-    Loss on the left, AUC and F1 on the right. Train is dotted and validation solid, and the restored (best) epoch is marked
+    Three panels: loss, F1 and AUC per epoch. Train is dashed blue and validation solid orange, and the restored
+    (best) epoch is marked. The train loss is class weighted (POSITIVE_WEIGHT), but the train metrics are not
     """
     epochs = np.arange(1, len(history["loss"]) + 1)
     best   = int(np.argmin(history["val_loss"])) + 1
 
-    fig, (loss_ax, metric_ax) = plt.subplots(1, 2, figsize=(12, 4.5))
+    train_color, valid_color = "#257de0", "#f47230"
+    text, muted, grid        = "#191919", "#666666", "#e5e5e5"
 
-    loss_ax.plot(epochs, history["loss"],     ":", color="#008300", linewidth=2, label="train loss (class weighted)")
-    loss_ax.plot(epochs, history["val_loss"], "-", color="#008300", linewidth=2, label="validation loss")
-    loss_ax.set_title("binary cross-entropy")
+    plt.rcParams.update({"font.size": 9, "text.color": text, "axes.labelcolor": muted,
+                         "xtick.color": muted, "ytick.color": muted, "axes.edgecolor": muted})
 
-    for metric, color in (("auc", "#2a78d6"), ("f1_score", "#eda100")):
-        name = metric.removesuffix("_score")
-        metric_ax.plot(epochs, history[metric],          ":", color=color, linewidth=2, label=f"train {name}")
-        metric_ax.plot(epochs, history[f"val_{metric}"], "-", color=color, linewidth=2, label=f"validation {name}")
-    metric_ax.set_title(f"AUC and F1 (cutoff {ROUTING_CUTOFF})")
+    fig, axes = plt.subplots(1, 3, figsize=(6.5, 2.6))
 
-    for ax in (loss_ax, metric_ax):
-        ax.axvline(best, color="#7a7974", linestyle="--", linewidth=1, label=f"best epoch ({best})")
-        ax.set_xlabel("epoch")
-        ax.grid(axis="y", color="#e5e4df", linewidth=0.8)
+    panels = (
+        ("loss",     "Loss"),
+        ("f1_score", f"F1 (cutoff {ROUTING_CUTOFF})"),
+        ("auc",      "AUC"),
+    )
+
+    for ax, (metric, title) in zip(axes, panels):
+        ax.plot(epochs, history[metric],          "--", color=train_color, linewidth=2, label="train")
+        ax.plot(epochs, history[f"val_{metric}"], "-",  color=valid_color, linewidth=2, label="validation")
+        ax.axvline(best, color=muted, linestyle=":", linewidth=1, label=f"best epoch ({best})")
+
+        ax.set_title(title, fontsize=10, loc="left")
+        ax.grid(axis="y", color=grid, linewidth=0.8)
         ax.set_axisbelow(True)
-        ax.legend(frameon=False, fontsize=9)
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
 
-    fig.suptitle("ML routing model training curve")
-    fig.tight_layout()
-    fig.savefig(path, dpi=150)
+        ax.set_xlabel("epoch")
+
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncol=3, frameon=False, bbox_to_anchor=(0.5, 1.0))
+    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.savefig(path, dpi=300)
     plt.close(fig)
 
 

@@ -11,9 +11,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import eval as ev
-from style import BLUE, GRID, RED, TEXT, TEXT_2, save
+from style import BACKGROUND, BLUE, GRID, RED, TEXT, TEXT_2, save
 
-METRICS = {"f1": ("F1", RED), "auc": ("AUC", BLUE)}
+METRICS = {"f1": ("F1", RED, "//"), "auc": ("AUC", BLUE, None)}  # label, color, hatch
 NAMES   = {"symbolic": "Symbolic", "ml": "ML", "llm": "LLM", "human": "Human"}
 
 
@@ -36,13 +36,14 @@ def panel(ax, title: str, rows: dict) -> None:
     width = 0.36
     gap   = 0.01  # thin surface gap between a group's two bars
 
-    for i, (metric, (label, color)) in enumerate(METRICS.items()):
+    for i, (metric, (label, color, hatch)) in enumerate(METRICS.items()):
         offset = (i - 0.5) * (width + gap)
         values = np.array([rows[n][0][metric] for n in names])
         low    = np.array([rows[n][1][metric][0] for n in names])
         high   = np.array([rows[n][1][metric][1] for n in names])
 
-        ax.bar(x + offset, values, width, color=color, label=label, zorder=2)
+        # the edge color only colors the hatch, since the edge itself has no width
+        ax.bar(x + offset, values, width, color=color, label=label, hatch=hatch, edgecolor=BACKGROUND, linewidth=0, zorder=2)
         ax.errorbar(x + offset, values, yerr=[values - low, high - values], fmt="none",
                     ecolor=TEXT, elinewidth=1.2, capsize=4, capthick=1.2, zorder=3)
         for xi, v, h in zip(x + offset, values, high):
